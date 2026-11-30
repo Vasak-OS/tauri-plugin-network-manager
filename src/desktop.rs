@@ -119,7 +119,7 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
         Ok(connections)
     }
 
-    fn get_connection_settings(
+    pub(crate) fn get_connection_settings(
         &self,
         conn_path: &zbus::zvariant::OwnedObjectPath,
     ) -> Result<HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>> {
@@ -1179,24 +1179,15 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
         Ok(saved_networks)
     }
 
-    /// Find and activate a saved WiFi connection by SSID or UUID.
-    ///
-    /// This uses NetworkManager's `ActivateConnection` on the existing saved
-    /// connection, so it reuses the stored secrets instead of creating
-    /// a new connection without credentials.
-    ///
-    /// If `uuid` is provided, it's used for exact matching (recommended).
-    /// Otherwise, matches by raw SSID bytes to avoid `from_utf8_lossy` collisions.
-    ///
     /// Decide si una conexión guardada (ya parseada desde D-Bus) corresponde al
     /// WiFi buscado. Pura y testeable: aísla la decisión de match del recorrido
-    /// D-Bus de `activate_saved_wifi`.
+    /// D-Bus de `activate_saved_wifi` (en `activate.rs`).
     ///
     /// Con `uuid`, una conexión WiFi que tenga ese campo matchea sólo si
     /// coincide exacto; si la conexión no guarda `uuid`, cae al SSID. Sin
     /// `uuid`, compara los bytes crudos del SSID para evitar colisiones de
     /// `from_utf8_lossy`.
-    fn wifi_connection_matches(
+    pub(crate) fn wifi_connection_matches(
         settings: &HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>,
         ssid: &str,
         uuid: Option<&str>,
@@ -1229,64 +1220,6 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
         };
         let v_ssid: &zbus::zvariant::Value<'_> = ssid_value;
         ssid_bytes_from_value(v_ssid).as_deref() == Some(ssid.as_bytes())
-    }
-
-    pub fn activate_saved_wifi(&self, ssid: &str, uuid: Option<&str>) -> Result<()> {
-        let settings_proxy = zbus::blocking::Proxy::new(
-            &self.connection,
-            "org.freedesktop.NetworkManager",
-            "/org/freedesktop/NetworkManager/Settings",
-            "org.freedesktop.NetworkManager.Settings",
-        )?;
-
-        let connections: Vec<zbus::zvariant::OwnedObjectPath> =
-            settings_proxy.call("ListConnections", &())?;
-
-        let mut target_conn_path: Option<zbus::zvariant::OwnedObjectPath> = None;
-
-        for conn_path in connections {
-            let settings = self.get_connection_settings(&conn_path)?;
-            if Self::wifi_connection_matches(&settings, ssid, uuid) {
-                target_conn_path = Some(conn_path.clone());
-                break;
-            }
-        }
-
-        let conn_path = target_conn_path.ok_or_else(|| {
-            crate::error::NetworkError::OperationError(format!(
-                "No saved WiFi connection found for SSID '{}'{}",
-                ssid,
-                uuid.map(|u| format!(" (uuid: {})", u)).unwrap_or_default()
-            ))
-        })?;
-
-        // Activate the existing saved connection
-        let nm_proxy = zbus::blocking::Proxy::new(
-            &self.connection,
-            "org.freedesktop.NetworkManager",
-            "/org/freedesktop/NetworkManager",
-            "org.freedesktop.NetworkManager",
-        )?;
-
-        let any_path = zbus::zvariant::OwnedObjectPath::try_from("/").unwrap();
-        let call_result: zbus::Result<zbus::zvariant::OwnedObjectPath> =
-            nm_proxy.call("ActivateConnection", &(&conn_path, &any_path, &any_path));
-
-        match call_result {
-            Ok(active_path) => {
-                log::info!(
-                    "ActivateConnection succeeded for ssid='{}' conn='{}' active='{}'",
-                    ssid,
-                    conn_path.as_str(),
-                    active_path.as_str()
-                );
-                Ok(())
-            }
-            Err(e) => {
-                log::error!("ActivateConnection failed for ssid='{}': {:?}", ssid, e);
-                Err(e.into())
-            }
-        }
     }
 
     /// Delete a saved WiFi connection by SSID

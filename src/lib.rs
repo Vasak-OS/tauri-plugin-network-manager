@@ -20,6 +20,9 @@ use tauri::{
 #[cfg(desktop)]
 pub mod desktop;
 
+#[cfg(desktop)]
+mod activate;
+
 mod commands;
 pub mod error;
 pub mod models;
