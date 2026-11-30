@@ -9,6 +9,27 @@ use crate::error::Result;
 use crate::models::*;
 use crate::nm_helpers::NetworkManagerHelpers;
 
+/// Extrae los bytes crudos de un SSID (como los guarda NetworkManager: un array
+/// de U8) para compararlos exactos, sin pasar por `from_utf8_lossy`, que colapsa
+/// secuencias inválidas distintas en el mismo carácter de reemplazo. Devuelve
+/// `None` si el valor no es un array de U8 o viene vacío.
+fn ssid_bytes_from_value(value: &Value<'_>) -> Option<Vec<u8>> {
+    match value {
+        Value::Array(ssid_bytes) => {
+            let bytes: Vec<u8> = ssid_bytes
+                .iter()
+                .filter_map(|v| if let Value::U8(b) = v { Some(*b) } else { None })
+                .collect();
+            if bytes.is_empty() {
+                None
+            } else {
+                Some(bytes)
+            }
+        }
+        _ => None,
+    }
+}
+
 impl<R: Runtime> VSKNetworkManager<'static, R> {
     fn vpn_type_from_service_type(service_type: &str) -> VpnType {
         match service_type {
@@ -1207,7 +1228,7 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
             None => return false,
         };
         let v_ssid: &zbus::zvariant::Value<'_> = ssid_value;
-        NetworkManagerHelpers::ssid_bytes_from_value(v_ssid).as_deref() == Some(ssid.as_bytes())
+        ssid_bytes_from_value(v_ssid).as_deref() == Some(ssid.as_bytes())
     }
 
     pub fn activate_saved_wifi(&self, ssid: &str, uuid: Option<&str>) -> Result<()> {
@@ -2348,5 +2369,27 @@ mod tests {
         );
         settings.insert("802-11-wireless".to_string(), wireless);
         assert!(!NM::wifi_connection_matches(&settings, "CasaWifi", None));
+    }
+
+    /// Un array de U8 devuelve esos bytes crudos, tal como los guarda NM.
+    #[test]
+    fn ssid_bytes_de_un_array_de_u8() {
+        let value = Value::from(b"CasaWifi".to_vec());
+        assert_eq!(ssid_bytes_from_value(&value), Some(b"CasaWifi".to_vec()));
+    }
+
+    /// Un SSID vacío no es comparable: se trata como ausente (None), no como
+    /// un match con la cadena vacía.
+    #[test]
+    fn ssid_bytes_vacio_es_none() {
+        let value = Value::from(Vec::<u8>::new());
+        assert_eq!(ssid_bytes_from_value(&value), None);
+    }
+
+    /// Lo que no es un array de bytes (p. ej. una cadena) no da SSID: None.
+    #[test]
+    fn ssid_bytes_de_lo_que_no_es_array_es_none() {
+        let value = Value::from("no soy un array de bytes");
+        assert_eq!(ssid_bytes_from_value(&value), None);
     }
 }
