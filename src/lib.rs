@@ -524,3 +524,32 @@ impl<R: Runtime + Clone, T: Manager<R>> NetworkManagerExt<R> for T {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sin manager inicializado, el envoltorio de estado de `activate_saved_wifi`
+    /// no toca D-Bus: contesta `NotInitialized` en vez de entrar al gestor. Es la
+    /// puerta que protege a la UI de pedir activar una red antes de que el plugin
+    /// haya levantado el gestor.
+    #[test]
+    fn activate_saved_wifi_sin_manager_da_no_inicializado() {
+        let state = NetworkManagerState::<tauri::Wry>::new(None);
+        let err = state
+            .activate_saved_wifi("CasaWifi", None)
+            .expect_err("sin manager tiene que fallar");
+        assert!(matches!(err, NetworkError::NotInitialized));
+    }
+
+    /// Lo mismo para las estadísticas: sin manager no hay interfaz que medir, así
+    /// que devuelve `NotInitialized` sin tocar el tracker ni el sistema.
+    #[test]
+    fn get_network_stats_sin_manager_da_no_inicializado() {
+        let state = NetworkManagerState::<tauri::Wry>::new(None);
+        let err = state
+            .get_network_stats()
+            .expect_err("sin manager tiene que fallar");
+        assert!(matches!(err, NetworkError::NotInitialized));
+    }
+}
