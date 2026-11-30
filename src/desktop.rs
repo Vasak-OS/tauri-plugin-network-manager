@@ -1166,6 +1166,50 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
     ///
     /// If `uuid` is provided, it's used for exact matching (recommended).
     /// Otherwise, matches by raw SSID bytes to avoid `from_utf8_lossy` collisions.
+    ///
+    /// Decide si una conexión guardada (ya parseada desde D-Bus) corresponde al
+    /// WiFi buscado. Pura y testeable: aísla la decisión de match del recorrido
+    /// D-Bus de `activate_saved_wifi`.
+    ///
+    /// Con `uuid`, una conexión WiFi que tenga ese campo matchea sólo si
+    /// coincide exacto; si la conexión no guarda `uuid`, cae al SSID. Sin
+    /// `uuid`, compara los bytes crudos del SSID para evitar colisiones de
+    /// `from_utf8_lossy`.
+    fn wifi_connection_matches(
+        settings: &HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>,
+        ssid: &str,
+        uuid: Option<&str>,
+    ) -> bool {
+        let connection_dict = match settings.get("connection") {
+            Some(v) => v,
+            None => return false,
+        };
+
+        if Self::extract_string_from_dict(connection_dict, "type").as_deref()
+            != Some("802-11-wireless")
+        {
+            return false;
+        }
+
+        if let Some(target_uuid) = uuid {
+            if let Some(conn_uuid) = Self::extract_string_from_dict(connection_dict, "uuid") {
+                return conn_uuid == target_uuid;
+            }
+        }
+
+        // Fallback: comparar SSID por bytes crudos.
+        let wireless_dict = match settings.get("802-11-wireless") {
+            Some(v) => v,
+            None => return false,
+        };
+        let ssid_value = match wireless_dict.get("ssid") {
+            Some(v) => v,
+            None => return false,
+        };
+        let v_ssid: &zbus::zvariant::Value<'_> = ssid_value;
+        NetworkManagerHelpers::ssid_bytes_from_value(v_ssid).as_deref() == Some(ssid.as_bytes())
+    }
+
     pub fn activate_saved_wifi(&self, ssid: &str, uuid: Option<&str>) -> Result<()> {
         let settings_proxy = zbus::blocking::Proxy::new(
             &self.connection,
@@ -1181,53 +1225,9 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
 
         for conn_path in connections {
             let settings = self.get_connection_settings(&conn_path)?;
-
-            let connection_dict = match settings.get("connection") {
-                Some(v) => v,
-                None => continue,
-            };
-
-            if let Some(conn_type) = connection_dict.get("type") {
-                let v_type: &zbus::zvariant::Value<'_> = conn_type;
-                let conn_type_str = match v_type.downcast_ref::<String>() {
-                    Ok(s) => s,
-                    _ => continue,
-                };
-
-                if conn_type_str == "802-11-wireless" {
-                    // Si se proporciona UUID, usarlo para match exacto
-                    if let Some(target_uuid) = uuid {
-                        let connection_dict = match settings.get("connection") {
-                            Some(v) => v,
-                            None => continue,
-                        };
-                        if let Some(conn_uuid) =
-                            Self::extract_string_from_dict(connection_dict, "uuid")
-                        {
-                            if conn_uuid == target_uuid {
-                                target_conn_path = Some(conn_path.clone());
-                                break;
-                            }
-                            continue;
-                        }
-                    }
-
-                    // Fallback: comparar SSID por bytes crudos
-                    if let Some(wireless_dict) = settings.get("802-11-wireless") {
-                        if let Some(ssid_value) = wireless_dict.get("ssid") {
-                            let v_ssid: &zbus::zvariant::Value<'_> = ssid_value;
-                            if let Some(saved_bytes) =
-                                NetworkManagerHelpers::ssid_bytes_from_value(v_ssid)
-                            {
-                                let input_bytes = ssid.as_bytes();
-                                if saved_bytes == input_bytes {
-                                    target_conn_path = Some(conn_path.clone());
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
+            if Self::wifi_connection_matches(&settings, ssid, uuid) {
+                target_conn_path = Some(conn_path.clone());
+                break;
             }
         }
 
@@ -2222,5 +2222,131 @@ mod tests {
             settled,
             "LastScan no avanzó en 10 s: o la lógica de espera está rota o NM no barrió"
         );
+    }
+
+    /// Construye un dict de settings de NetworkManager como el que
+    /// `GetSettings` devuelve por D-Bus, para probar `wifi_connection_matches`
+    /// sin bus. `ssid_bytes` son los bytes crudos del SSID (como los guarda NM),
+    /// y `uuid` agrega el campo sólo cuando está presente.
+    fn wifi_settings_fixture(
+        conn_type: &str,
+        ssid_bytes: &[u8],
+        uuid: Option<&str>,
+    ) -> HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> {
+        let owned = |v: Value<'static>| {
+            zbus::zvariant::OwnedValue::try_from(v).expect("Value convierte a OwnedValue")
+        };
+
+        let mut connection = HashMap::new();
+        connection.insert(
+            "type".to_string(),
+            owned(Value::from(conn_type.to_string())),
+        );
+        if let Some(u) = uuid {
+            connection.insert("uuid".to_string(), owned(Value::from(u.to_string())));
+        }
+
+        let mut wireless = HashMap::new();
+        wireless.insert("ssid".to_string(), owned(Value::from(ssid_bytes.to_vec())));
+
+        let mut settings = HashMap::new();
+        settings.insert("connection".to_string(), connection);
+        settings.insert("802-11-wireless".to_string(), wireless);
+        settings
+    }
+
+    /// Con UUID, una conexión WiFi con ese UUID matchea exacto.
+    #[test]
+    fn matchea_por_uuid_exacto() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let settings = wifi_settings_fixture("802-11-wireless", b"CasaWifi", Some("uuid-1"));
+        assert!(NM::wifi_connection_matches(
+            &settings,
+            "CasaWifi",
+            Some("uuid-1")
+        ));
+    }
+
+    /// El UUID manda: si la conexión guarda un UUID y no es el buscado, no
+    /// matchea aunque el SSID coincida (no hay fallback al SSID). Sin la lógica
+    /// de match exacto por UUID, el SSID igual la daría por buena.
+    #[test]
+    fn uuid_distinto_no_matchea_aunque_el_ssid_coincida() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let settings = wifi_settings_fixture("802-11-wireless", b"CasaWifi", Some("uuid-vieja"));
+        assert!(!NM::wifi_connection_matches(
+            &settings,
+            "CasaWifi",
+            Some("uuid-nueva")
+        ));
+    }
+
+    /// Si la conexión no guarda UUID, se cae al SSID aunque se pida por UUID.
+    #[test]
+    fn sin_uuid_guardado_cae_al_ssid() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let settings = wifi_settings_fixture("802-11-wireless", b"CasaWifi", None);
+        assert!(NM::wifi_connection_matches(
+            &settings,
+            "CasaWifi",
+            Some("uuid-que-no-esta")
+        ));
+    }
+
+    /// Sin UUID, matchea por los bytes crudos del SSID.
+    #[test]
+    fn sin_uuid_matchea_por_bytes_del_ssid() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let settings = wifi_settings_fixture("802-11-wireless", b"CasaWifi", None);
+        assert!(NM::wifi_connection_matches(&settings, "CasaWifi", None));
+    }
+
+    /// Un SSID distinto no matchea.
+    #[test]
+    fn ssid_distinto_no_matchea() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let settings = wifi_settings_fixture("802-11-wireless", b"OtraRed", None);
+        assert!(!NM::wifi_connection_matches(&settings, "CasaWifi", None));
+    }
+
+    /// El caso que motivó comparar por bytes crudos (commit `fix(network):
+    /// comparar SSID por bytes crudos`): un SSID guardado con bytes que no son
+    /// UTF-8 válido no debe matchear la cadena que `from_utf8_lossy` produce de
+    /// esos mismos bytes. Comparando por la cadena "lossy" esto matchearía y
+    /// activaría la red equivocada; comparando por bytes crudos, no.
+    #[test]
+    fn bytes_crudos_no_colisionan_por_utf8_lossy() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let raw = [0xff_u8, 0xfe];
+        let lossy = String::from_utf8_lossy(&raw).to_string();
+        let settings = wifi_settings_fixture("802-11-wireless", &raw, None);
+        assert!(!NM::wifi_connection_matches(&settings, &lossy, None));
+    }
+
+    /// Una conexión que no es WiFi nunca matchea.
+    #[test]
+    fn conexion_no_wifi_no_matchea() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let settings = wifi_settings_fixture("802-3-ethernet", b"CasaWifi", Some("uuid-1"));
+        assert!(!NM::wifi_connection_matches(
+            &settings,
+            "CasaWifi",
+            Some("uuid-1")
+        ));
+    }
+
+    /// Sin la sección `connection` no hay nada que comparar: no matchea.
+    #[test]
+    fn sin_seccion_connection_no_matchea() {
+        type NM = VSKNetworkManager<'static, tauri::Wry>;
+        let mut settings: HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> =
+            HashMap::new();
+        let mut wireless = HashMap::new();
+        wireless.insert(
+            "ssid".to_string(),
+            zbus::zvariant::OwnedValue::try_from(Value::from(b"CasaWifi".to_vec())).unwrap(),
+        );
+        settings.insert("802-11-wireless".to_string(), wireless);
+        assert!(!NM::wifi_connection_matches(&settings, "CasaWifi", None));
     }
 }
