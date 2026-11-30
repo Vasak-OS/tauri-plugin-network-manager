@@ -1201,7 +1201,9 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
                             Some(v) => v,
                             None => continue,
                         };
-                        if let Some(conn_uuid) = Self::extract_string_from_dict(connection_dict, "uuid") {
+                        if let Some(conn_uuid) =
+                            Self::extract_string_from_dict(connection_dict, "uuid")
+                        {
                             if conn_uuid == target_uuid {
                                 target_conn_path = Some(conn_path.clone());
                                 break;
