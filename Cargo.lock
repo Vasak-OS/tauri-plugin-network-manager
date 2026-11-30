@@ -3649,7 +3649,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-network-manager"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "env_logger",
  "log",
