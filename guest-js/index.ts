@@ -61,6 +61,11 @@ export interface WiFiConnectionConfig {
   password?: string;
   security_type: WiFiSecurityType;
   username?: string;
+  /**
+   * Marca la red como oculta (`802-11-wireless.hidden`). Sin esto,
+   * NetworkManager no sondea un SSID que no se difunde y la conexión falla.
+   */
+  hidden?: boolean;
 }
 
 /**
@@ -72,6 +77,11 @@ export interface ConnectToWifiInput {
   password?: string;
   securityType: WiFiSecurityType;
   username?: string;
+  /**
+   * Marca la red como oculta (`802-11-wireless.hidden`). Sin esto,
+   * NetworkManager no sondea un SSID que no se difunde y la conexión falla.
+   */
+  hidden?: boolean;
 }
 
 export interface ListWifiNetworksOptions {
@@ -250,6 +260,7 @@ function toNativeWiFiConnectionConfig(
     password: config.password,
     security_type: config.securityType,
     username: config.username,
+    hidden: config.hidden,
   };
 }
 
