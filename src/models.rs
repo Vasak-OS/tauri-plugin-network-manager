@@ -56,6 +56,12 @@ pub struct WiFiConnectionConfig {
     pub security_type: WiFiSecurityType,
     #[serde(default)]
     pub username: Option<String>,
+    /// Marca la red como oculta (`802-11-wireless.hidden`). Sin esto,
+    /// NetworkManager no sondea un SSID que no se difunde, así que una red
+    /// oculta ausente del escaneo falla al conectar. Ausente o `false` = red
+    /// que difunde su SSID (el comportamiento de siempre).
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

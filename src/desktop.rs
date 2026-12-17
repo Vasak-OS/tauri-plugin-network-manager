@@ -30,6 +30,85 @@ fn ssid_bytes_from_value(value: &Value<'_>) -> Option<Vec<u8>> {
     }
 }
 
+/// Arma el dict de settings de NetworkManager para `AddAndActivateConnection`
+/// a partir de la configuración pedida. Separado de `connect_to_wifi` para poder
+/// probar la construcción del dict sin un bus ni un NetworkManager vivo.
+fn build_connection_settings(
+    config: &WiFiConnectionConfig,
+) -> HashMap<String, HashMap<String, Value<'static>>> {
+    let mut connection_settings = HashMap::new();
+    let mut wifi_settings = HashMap::new();
+    let mut security_settings = HashMap::new();
+
+    // Set connection name and type
+    let mut connection = HashMap::new();
+    connection.insert("id".to_string(), Value::from(config.ssid.clone()));
+    connection.insert("type".to_string(), Value::from("802-11-wireless"));
+    connection_settings.insert("connection".to_string(), connection);
+
+    // Set WiFi settings
+    wifi_settings.insert(
+        "ssid".to_string(),
+        Value::from(config.ssid.as_bytes().to_vec()),
+    );
+    wifi_settings.insert("mode".to_string(), Value::from("infrastructure"));
+
+    // Una red oculta no difunde su SSID: sin marcar `hidden`, NetworkManager no
+    // la sondea y la conexión falla. La clave se agrega sólo cuando se pide, para
+    // dejar el dict idéntico al de siempre en las redes que difunden su SSID.
+    if config.hidden {
+        wifi_settings.insert("hidden".to_string(), Value::from(true));
+    }
+
+    // Set security settings based on security type
+    match config.security_type {
+        WiFiSecurityType::None => {
+            // No security settings needed
+        }
+        WiFiSecurityType::Wep => {
+            security_settings.insert("key-mgmt".to_string(), Value::from("none"));
+            if let Some(password) = config.password.clone() {
+                security_settings.insert("wep-key0".to_string(), Value::from(password));
+            }
+        }
+        WiFiSecurityType::WpaPsk => {
+            security_settings.insert("key-mgmt".to_string(), Value::from("wpa-psk"));
+            if let Some(password) = config.password.clone() {
+                security_settings.insert("psk".to_string(), Value::from(password));
+            }
+        }
+        WiFiSecurityType::WpaEap => {
+            security_settings.insert("key-mgmt".to_string(), Value::from("wpa-eap"));
+            if let Some(password) = config.password.clone() {
+                security_settings.insert("password".to_string(), Value::from(password));
+            }
+            if let Some(username) = config.username.clone() {
+                security_settings.insert("identity".to_string(), Value::from(username));
+            }
+        }
+        WiFiSecurityType::Wpa2Psk => {
+            security_settings.insert("key-mgmt".to_string(), Value::from("wpa-psk"));
+            security_settings.insert("proto".to_string(), Value::from(vec!["rsn"]));
+            if let Some(password) = config.password.clone() {
+                security_settings.insert("psk".to_string(), Value::from(password));
+            }
+        }
+        WiFiSecurityType::Wpa3Psk => {
+            security_settings.insert("key-mgmt".to_string(), Value::from("sae"));
+            if let Some(password) = config.password.clone() {
+                security_settings.insert("psk".to_string(), Value::from(password));
+            }
+        }
+    }
+
+    connection_settings.insert("802-11-wireless".to_string(), wifi_settings);
+    if !security_settings.is_empty() {
+        connection_settings.insert("802-11-wireless-security".to_string(), security_settings);
+    }
+
+    connection_settings
+}
+
 impl<R: Runtime> VSKNetworkManager<'static, R> {
     fn vpn_type_from_service_type(service_type: &str) -> VpnType {
         match service_type {
@@ -828,68 +907,7 @@ impl<R: Runtime> VSKNetworkManager<'static, R> {
         );
 
         // Create connection settings
-        let mut connection_settings = HashMap::new();
-        let mut wifi_settings = HashMap::new();
-        let mut security_settings = HashMap::new();
-
-        // Set connection name and type
-        let mut connection = HashMap::new();
-        connection.insert("id".to_string(), Value::from(config.ssid.clone()));
-        connection.insert("type".to_string(), Value::from("802-11-wireless"));
-        connection_settings.insert("connection".to_string(), connection);
-
-        // Set WiFi settings
-        wifi_settings.insert(
-            "ssid".to_string(),
-            Value::from(config.ssid.as_bytes().to_vec()),
-        );
-        wifi_settings.insert("mode".to_string(), Value::from("infrastructure"));
-
-        // Set security settings based on security type
-        match config.security_type {
-            WiFiSecurityType::None => {
-                // No security settings needed
-            }
-            WiFiSecurityType::Wep => {
-                security_settings.insert("key-mgmt".to_string(), Value::from("none"));
-                if let Some(password) = config.password.clone() {
-                    security_settings.insert("wep-key0".to_string(), Value::from(password));
-                }
-            }
-            WiFiSecurityType::WpaPsk => {
-                security_settings.insert("key-mgmt".to_string(), Value::from("wpa-psk"));
-                if let Some(password) = config.password.clone() {
-                    security_settings.insert("psk".to_string(), Value::from(password));
-                }
-            }
-            WiFiSecurityType::WpaEap => {
-                security_settings.insert("key-mgmt".to_string(), Value::from("wpa-eap"));
-                if let Some(password) = config.password.clone() {
-                    security_settings.insert("password".to_string(), Value::from(password));
-                }
-                if let Some(username) = config.username.clone() {
-                    security_settings.insert("identity".to_string(), Value::from(username));
-                }
-            }
-            WiFiSecurityType::Wpa2Psk => {
-                security_settings.insert("key-mgmt".to_string(), Value::from("wpa-psk"));
-                security_settings.insert("proto".to_string(), Value::from(vec!["rsn"]));
-                if let Some(password) = config.password.clone() {
-                    security_settings.insert("psk".to_string(), Value::from(password));
-                }
-            }
-            WiFiSecurityType::Wpa3Psk => {
-                security_settings.insert("key-mgmt".to_string(), Value::from("sae"));
-                if let Some(password) = config.password.clone() {
-                    security_settings.insert("psk".to_string(), Value::from(password));
-                }
-            }
-        }
-
-        connection_settings.insert("802-11-wireless".to_string(), wifi_settings);
-        if !security_settings.is_empty() {
-            connection_settings.insert("802-11-wireless-security".to_string(), security_settings);
-        }
+        let connection_settings = build_connection_settings(&config);
 
         // Log constructed settings for debugging
         log::debug!("connection_settings: {:#?}", connection_settings);
@@ -2324,5 +2342,225 @@ mod tests {
     fn ssid_bytes_de_lo_que_no_es_array_es_none() {
         let value = Value::from("no soy un array de bytes");
         assert_eq!(ssid_bytes_from_value(&value), None);
+    }
+
+    fn wifi_config_fixture(hidden: bool) -> WiFiConnectionConfig {
+        WiFiConnectionConfig {
+            ssid: "RedOculta".to_string(),
+            password: Some("secreto123".to_string()),
+            security_type: WiFiSecurityType::Wpa2Psk,
+            username: None,
+            hidden,
+        }
+    }
+
+    /// Una red oculta no difunde su SSID: NetworkManager sólo la sondea si el
+    /// perfil lleva `802-11-wireless.hidden = true`.
+    #[test]
+    fn una_red_oculta_marca_hidden_en_los_settings_wifi() {
+        let settings = build_connection_settings(&wifi_config_fixture(true));
+        let wireless = settings
+            .get("802-11-wireless")
+            .expect("el dict lleva la sección 802-11-wireless");
+        assert!(
+            matches!(wireless.get("hidden"), Some(Value::Bool(true))),
+            "hidden debe ser el booleano true, fue {:?}",
+            wireless.get("hidden")
+        );
+    }
+
+    /// No-regresión: una red que difunde su SSID arma el dict de siempre, sin
+    /// la clave `hidden`, y conserva `ssid` y `mode`.
+    #[test]
+    fn una_red_visible_no_agrega_hidden_y_conserva_ssid_y_modo() {
+        let settings = build_connection_settings(&wifi_config_fixture(false));
+        let wireless = settings
+            .get("802-11-wireless")
+            .expect("el dict lleva la sección 802-11-wireless");
+        assert!(!wireless.contains_key("hidden"));
+        assert!(wireless.contains_key("ssid"));
+        assert!(matches!(
+            wireless.get("mode"),
+            Some(Value::Str(mode)) if mode.as_str() == "infrastructure"
+        ));
+    }
+
+    /// Marcar la red como oculta no debe alterar el resto del perfil: conexión
+    /// y seguridad se arman igual que en una red visible.
+    #[test]
+    fn una_red_oculta_conserva_conexion_y_seguridad() {
+        let settings = build_connection_settings(&wifi_config_fixture(true));
+
+        let connection = settings.get("connection").expect("sección connection");
+        assert!(matches!(
+            connection.get("id"),
+            Some(Value::Str(id)) if id.as_str() == "RedOculta"
+        ));
+        assert!(matches!(
+            connection.get("type"),
+            Some(Value::Str(t)) if t.as_str() == "802-11-wireless"
+        ));
+
+        let security = settings
+            .get("802-11-wireless-security")
+            .expect("sección de seguridad");
+        assert!(matches!(
+            security.get("key-mgmt"),
+            Some(Value::Str(k)) if k.as_str() == "wpa-psk"
+        ));
+        assert!(matches!(
+            security.get("psk"),
+            Some(Value::Str(p)) if p.as_str() == "secreto123"
+        ));
+    }
+
+    fn config_with_security(
+        security_type: WiFiSecurityType,
+        password: Option<&str>,
+        username: Option<&str>,
+    ) -> WiFiConnectionConfig {
+        WiFiConnectionConfig {
+            ssid: "RedDePrueba".to_string(),
+            password: password.map(str::to_string),
+            security_type,
+            username: username.map(str::to_string),
+            hidden: false,
+        }
+    }
+
+    fn security_section<'a>(
+        settings: &'a HashMap<String, HashMap<String, Value<'static>>>,
+    ) -> Option<&'a HashMap<String, Value<'static>>> {
+        settings.get("802-11-wireless-security")
+    }
+
+    fn assert_str(section: &HashMap<String, Value<'static>>, key: &str, expected: &str) {
+        assert!(
+            matches!(section.get(key), Some(Value::Str(v)) if v.as_str() == expected),
+            "se esperaba {key} = {expected:?}, fue {:?}",
+            section.get(key)
+        );
+    }
+
+    #[test]
+    fn una_red_abierta_no_lleva_seccion_de_seguridad() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::None,
+            Some("ignorada"),
+            None,
+        ));
+        assert!(security_section(&settings).is_none());
+        assert!(settings.contains_key("802-11-wireless"));
+    }
+
+    #[test]
+    fn wep_con_password_define_la_clave_wep() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::Wep,
+            Some("clavewep"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "none");
+        assert_str(sec, "wep-key0", "clavewep");
+    }
+
+    #[test]
+    fn wep_sin_password_no_define_la_clave_wep() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::Wep, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "none");
+        assert!(!sec.contains_key("wep-key0"));
+    }
+
+    #[test]
+    fn wpa_psk_con_password_define_psk() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaPsk,
+            Some("clavepsk"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-psk");
+        assert_str(sec, "psk", "clavepsk");
+        assert!(!sec.contains_key("proto"));
+    }
+
+    #[test]
+    fn wpa_psk_sin_password_no_define_psk() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::WpaPsk, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-psk");
+        assert!(!sec.contains_key("psk"));
+    }
+
+    #[test]
+    fn wpa_eap_con_password_y_usuario_define_ambos() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaEap,
+            Some("claveeap"),
+            Some("usuario"),
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-eap");
+        assert_str(sec, "password", "claveeap");
+        assert_str(sec, "identity", "usuario");
+    }
+
+    #[test]
+    fn wpa_eap_sin_usuario_no_define_identity() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaEap,
+            Some("claveeap"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "password", "claveeap");
+        assert!(!sec.contains_key("identity"));
+    }
+
+    #[test]
+    fn wpa_eap_sin_password_no_define_password() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaEap,
+            None,
+            Some("usuario"),
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert!(!sec.contains_key("password"));
+        assert_str(sec, "identity", "usuario");
+    }
+
+    #[test]
+    fn wpa2_psk_sin_password_no_define_psk_pero_si_proto() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::Wpa2Psk, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-psk");
+        assert!(sec.contains_key("proto"));
+        assert!(!sec.contains_key("psk"));
+    }
+
+    #[test]
+    fn wpa3_psk_con_password_usa_sae() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::Wpa3Psk,
+            Some("clavesae"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "sae");
+        assert_str(sec, "psk", "clavesae");
+    }
+
+    #[test]
+    fn wpa3_psk_sin_password_no_define_psk() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::Wpa3Psk, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "sae");
+        assert!(!sec.contains_key("psk"));
     }
 }

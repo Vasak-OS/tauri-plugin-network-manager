@@ -53,6 +53,27 @@ describe('network-manager guest-js smoke', () => {
     });
   });
 
+  it('propaga hidden al payload nativo de connect_to_wifi', async () => {
+    const mod = await import('./index');
+
+    await mod.connectToWifi({
+      ssid: 'RedOculta',
+      password: 'secret',
+      securityType: mod.WiFiSecurityType.WPA2_PSK,
+      hidden: true,
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith('plugin:network-manager|connect_to_wifi', {
+      config: {
+        ssid: 'RedOculta',
+        password: 'secret',
+        security_type: 'wpa2-psk',
+        username: undefined,
+        hidden: true,
+      },
+    });
+  });
+
   it('calls disconnect command', async () => {
     const mod = await import('./index');
 
