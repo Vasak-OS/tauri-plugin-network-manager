@@ -2413,4 +2413,154 @@ mod tests {
             Some(Value::Str(p)) if p.as_str() == "secreto123"
         ));
     }
+
+    fn config_with_security(
+        security_type: WiFiSecurityType,
+        password: Option<&str>,
+        username: Option<&str>,
+    ) -> WiFiConnectionConfig {
+        WiFiConnectionConfig {
+            ssid: "RedDePrueba".to_string(),
+            password: password.map(str::to_string),
+            security_type,
+            username: username.map(str::to_string),
+            hidden: false,
+        }
+    }
+
+    fn security_section<'a>(
+        settings: &'a HashMap<String, HashMap<String, Value<'static>>>,
+    ) -> Option<&'a HashMap<String, Value<'static>>> {
+        settings.get("802-11-wireless-security")
+    }
+
+    fn assert_str(section: &HashMap<String, Value<'static>>, key: &str, expected: &str) {
+        assert!(
+            matches!(section.get(key), Some(Value::Str(v)) if v.as_str() == expected),
+            "se esperaba {key} = {expected:?}, fue {:?}",
+            section.get(key)
+        );
+    }
+
+    #[test]
+    fn una_red_abierta_no_lleva_seccion_de_seguridad() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::None,
+            Some("ignorada"),
+            None,
+        ));
+        assert!(security_section(&settings).is_none());
+        assert!(settings.contains_key("802-11-wireless"));
+    }
+
+    #[test]
+    fn wep_con_password_define_la_clave_wep() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::Wep,
+            Some("clavewep"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "none");
+        assert_str(sec, "wep-key0", "clavewep");
+    }
+
+    #[test]
+    fn wep_sin_password_no_define_la_clave_wep() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::Wep, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "none");
+        assert!(!sec.contains_key("wep-key0"));
+    }
+
+    #[test]
+    fn wpa_psk_con_password_define_psk() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaPsk,
+            Some("clavepsk"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-psk");
+        assert_str(sec, "psk", "clavepsk");
+        assert!(!sec.contains_key("proto"));
+    }
+
+    #[test]
+    fn wpa_psk_sin_password_no_define_psk() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::WpaPsk, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-psk");
+        assert!(!sec.contains_key("psk"));
+    }
+
+    #[test]
+    fn wpa_eap_con_password_y_usuario_define_ambos() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaEap,
+            Some("claveeap"),
+            Some("usuario"),
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-eap");
+        assert_str(sec, "password", "claveeap");
+        assert_str(sec, "identity", "usuario");
+    }
+
+    #[test]
+    fn wpa_eap_sin_usuario_no_define_identity() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaEap,
+            Some("claveeap"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "password", "claveeap");
+        assert!(!sec.contains_key("identity"));
+    }
+
+    #[test]
+    fn wpa_eap_sin_password_no_define_password() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::WpaEap,
+            None,
+            Some("usuario"),
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert!(!sec.contains_key("password"));
+        assert_str(sec, "identity", "usuario");
+    }
+
+    #[test]
+    fn wpa2_psk_sin_password_no_define_psk_pero_si_proto() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::Wpa2Psk, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "wpa-psk");
+        assert!(sec.contains_key("proto"));
+        assert!(!sec.contains_key("psk"));
+    }
+
+    #[test]
+    fn wpa3_psk_con_password_usa_sae() {
+        let settings = build_connection_settings(&config_with_security(
+            WiFiSecurityType::Wpa3Psk,
+            Some("clavesae"),
+            None,
+        ));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "sae");
+        assert_str(sec, "psk", "clavesae");
+    }
+
+    #[test]
+    fn wpa3_psk_sin_password_no_define_psk() {
+        let settings =
+            build_connection_settings(&config_with_security(WiFiSecurityType::Wpa3Psk, None, None));
+        let sec = security_section(&settings).expect("sección de seguridad");
+        assert_str(sec, "key-mgmt", "sae");
+        assert!(!sec.contains_key("psk"));
+    }
 }
